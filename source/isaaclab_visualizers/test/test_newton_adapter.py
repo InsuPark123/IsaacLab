@@ -110,10 +110,12 @@ class _Viewer:
 
     def __init__(self):
         self.device = "cpu"
+        self.picking_enabled = False
         self.show_contacts = False
         self.logged_state = None
         self.logged_contacts = None
         self.logged_arrows = None
+        self.applied_forces = []
 
     def is_paused(self):
         return False
@@ -132,6 +134,9 @@ class _Viewer:
 
     def end_frame(self):
         pass
+
+    def apply_forces(self, state):
+        self.applied_forces.append(state)
 
 
 class _Proxy:
@@ -172,6 +177,7 @@ def _make_newton_visualizer(viewer, scene_data_provider=None):
     visualizer._state = None
     visualizer._scene_data_provider = scene_data_provider
     visualizer._resolved_visible_env_ids = None
+    visualizer._interactive_picking_enabled = False
     visualizer._log_camera_sensor_image = lambda: None
     return visualizer
 
@@ -191,6 +197,27 @@ def test_newton_visualizer_logs_native_contacts_when_available(monkeypatch):
 
     assert viewer.logged_state is state
     assert viewer.logged_contacts == (contacts, state)
+
+
+def test_newton_visualizer_enables_interactive_picking_once(monkeypatch):
+    from isaaclab_newton.physics import NewtonManager
+
+    state = object()
+    callbacks = []
+    viewer = _Viewer()
+
+    monkeypatch.setattr(NewtonManager, "get_state_0", lambda: state)
+    monkeypatch.setattr(NewtonManager, "register_post_actuator_callback", callbacks.append)
+
+    visualizer = _make_newton_visualizer(viewer)
+    assert visualizer.enable_interactive_picking()
+    assert visualizer.enable_interactive_picking()
+    assert viewer.picking_enabled
+    assert viewer._interactive_picking_enabled
+    assert len(callbacks) == 1
+
+    callbacks[0]()
+    assert viewer.applied_forces == [state]
 
 
 def test_newton_visualizer_contact_sensor_fallback_obeys_show_contacts(monkeypatch):

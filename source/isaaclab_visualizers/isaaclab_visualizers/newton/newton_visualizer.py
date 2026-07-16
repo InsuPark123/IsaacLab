@@ -76,6 +76,8 @@ class NewtonViewerGL(ViewerGL):
         self._fallback_draw_controls = False
         self._update_frequency = update_frequency
         self._color_edit3_prefers_sequence: bool | None = None
+        self._interactive_picking_enabled = False
+        self._last_pick_message = "Picking idle"
 
         try:
             self.register_ui_callback(self._render_training_controls, position="side")
@@ -123,6 +125,51 @@ class NewtonViewerGL(ViewerGL):
         if self.ui.is_capturing():
             return
         super().on_key_press(symbol, modifiers)
+
+    def on_mouse_press(self, x: float, y: float, button: int, modifiers: int) -> None:
+        """Route Play-mode right clicks directly to Newton picking outside the UI panel."""
+        import pyglet
+
+        if not self._interactive_picking_enabled or button != pyglet.window.mouse.RIGHT or x <= 300.0:
+            super().on_mouse_press(x, y, button, modifiers)
+            return
+
+        fb_x, fb_y = self._to_framebuffer_coords(x, y)
+        ray_start, ray_dir = self.camera.get_world_ray(fb_x, fb_y)
+        if self.picking is not None and self._last_state is not None:
+            self.picking.pick(self._last_state, ray_start, ray_dir)
+        pick_body = -1
+        if self.picking is not None:
+            pick_body = int(self.picking.pick_body.numpy()[0])
+        if pick_body >= 0:
+            self._last_pick_message = f"Picked body {pick_body}"
+        else:
+            self._last_pick_message = "No collision hit"
+        print(f"[NewtonPicking] {self._last_pick_message} at ({x:.0f}, {y:.0f})", flush=True)
+
+    def on_mouse_drag(
+        self,
+        x: float,
+        y: float,
+        dx: float,
+        dy: float,
+        buttons: int,
+        modifiers: int,
+    ) -> None:
+        """Update an active Play-mode pick even when the UI captures the mouse."""
+        import pyglet
+
+        if (
+            self._interactive_picking_enabled
+            and buttons & pyglet.window.mouse.RIGHT
+            and self.picking is not None
+            and self.picking.is_picking()
+        ):
+            fb_x, fb_y = self._to_framebuffer_coords(x, y)
+            ray_start, ray_dir = self.camera.get_world_ray(fb_x, fb_y)
+            self.picking.update(ray_start, ray_dir)
+            return
+        super().on_mouse_drag(x, y, dx, dy, buttons, modifiers)
 
     def _render_ui(self):
         """Render default UI and fallback control window when callback hooks are unavailable."""
@@ -194,6 +241,8 @@ class NewtonViewerGL(ViewerGL):
             if imgui.collapsing_header("IsaacLab Options"):
                 for callback in self._ui_callbacks["side"]:
                     callback(self.ui.imgui)
+                if self._interactive_picking_enabled:
+                    imgui.text(self._last_pick_message)
 
             if self.model is not None:
                 imgui.set_next_item_open(True, imgui.Cond_.appearing)
@@ -270,6 +319,8 @@ class NewtonViewerGL(ViewerGL):
                 imgui.text("WASD - Forward/Left/Back/Right")
                 imgui.text("QE - Down/Up")
                 imgui.text("Left Click - Look around")
+                if getattr(self, "_interactive_picking_enabled", False):
+                    imgui.text("Right Click + Drag - Apply force")
                 imgui.text("Scroll - Zoom")
                 imgui.text("H - Toggle UI")
                 imgui.text("ESC - Exit")
@@ -367,6 +418,7 @@ class NewtonVisualizer(BaseVisualizer):
         self._camera_env_indices: list[int] = []
         self._camera_is_owned = False
         self._generated_camera_prim_paths: list[str] = []
+        self._interactive_picking_enabled = False
 
     def initialize(self, scene_data_provider: SceneDataProvider) -> None:
         """Initialize viewer resources and bind scene data provider.
@@ -462,6 +514,34 @@ class NewtonVisualizer(BaseVisualizer):
             ],
         )
         self._is_initialized = True
+
+    def enable_interactive_picking(self) -> bool:
+        """Enable mouse-driven forces for interactive policy playback.
+
+        Returns:
+            ``True`` when interactive picking is available, otherwise ``False``.
+        """
+        if self._viewer is None or self._is_closed:
+            return False
+        if self._interactive_picking_enabled:
+            return True
+
+        from isaaclab_newton.physics import NewtonManager
+
+        self._viewer.picking_enabled = True
+        self._viewer._interactive_picking_enabled = True
+
+        def _apply_interactive_force() -> None:
+            if self._viewer is None or self._is_closed:
+                return
+            state = NewtonManager.get_state_0()
+            if state is not None:
+                self._viewer.apply_forces(state)
+
+        NewtonManager.register_post_actuator_callback(_apply_interactive_force)
+        self._interactive_picking_enabled = True
+        logger.info("[NewtonVisualizer] Interactive picking enabled (right-click and drag).")
+        return True
 
     def step(self, dt: float) -> None:
         """Advance visualization by one simulation step.

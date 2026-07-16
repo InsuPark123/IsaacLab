@@ -92,6 +92,25 @@ sys.argv = [sys.argv[0]] + remaining_args
 installed_version = metadata.version("rsl-rl-lib")
 
 
+def _enable_newton_interactive_picking(env: gym.Env) -> None:
+    """Enable mouse-driven forces on active Newton visualizers."""
+    sim = getattr(env.unwrapped, "sim", None)
+    if sim is None:
+        return
+
+    enabled = False
+    for visualizer in sim.visualizers:
+        enable_picking = getattr(visualizer, "enable_interactive_picking", None)
+        if callable(enable_picking):
+            enabled = bool(enable_picking()) or enabled
+
+    if enabled:
+        decimation = int(getattr(env.unwrapped.cfg, "decimation", 1))
+        sim.physics_manager.set_decimation(decimation)
+        print("[INFO]: Recaptured Newton CUDA graph with interactive mouse forces.")
+        print("[INFO]: Newton mouse perturbation enabled: right-click a robot link and drag.")
+
+
 @hydra_task_config(args_cli.task, args_cli.agent)
 def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
     """Play with RSL-RL agent."""
@@ -133,6 +152,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
         # create isaac environment
         env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
+        _enable_newton_interactive_picking(env)
 
         # convert to single-agent instance if required by the RL algorithm
         if isinstance(env.unwrapped.cfg, DirectMARLEnvCfg):
